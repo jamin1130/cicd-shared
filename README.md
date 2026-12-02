@@ -94,7 +94,7 @@ jobs:
 
 ### docker-publish.yml
 
-buildx 构建镜像并推送到 GHCR（默认）。调用 job 需要 `packages: write`（`push: true` 时）。
+buildx 构建镜像并推送到 GHCR（默认）。调用 job 必须授予 `packages: write`：被调 job 静态声明了这个权限，即使 `push: false` 也要给，否则 run 在启动阶段 `startup_failure`，没有 job 日志。
 
 ```yaml
 jobs:
