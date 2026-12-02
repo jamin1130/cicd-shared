@@ -36,8 +36,8 @@ jobs:
           PR: ${{ github.event.pull_request.number || inputs.pr }}
         run: |
           set -euo pipefail
-          gh pr merge "$PR" --auto --squash
-          gh pr view "$PR" --json number,autoMergeRequest,state \
+          gh pr merge "$PR" --auto --squash -R "$GITHUB_REPOSITORY"
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json number,autoMergeRequest,state \
             --jq '"PR #\(.number) state=\(.state) auto-merge=\(.autoMergeRequest != null)"' \
             | tee auto-merge.txt
           cat auto-merge.txt >> "$GITHUB_STEP_SUMMARY"

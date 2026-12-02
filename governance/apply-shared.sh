@@ -72,7 +72,7 @@ fi
 say '--- environment release: required reviewer, branch policy main'
 reviewer=$(gh api user --jq .id)
 body=$(printf '%s' "$(cat .github/environments/release.json)" | \
-  python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("_comment",None); d["reviewers"]=[{"type":"User","id":int(sys.argv[1])}]; d["can_admins_bypass"]=False; print(json.dumps(d))' "$reviewer")
+  python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("_comment",None); d.pop("name",None); d["reviewers"]=[{"type":"User","id":int(sys.argv[1])}]; d["can_admins_bypass"]=False; print(json.dumps(d))' "$reviewer")
 call PUT environments/release "$body"
 if $APPLY && gh api "repos/$REPO/environments/release/deployment-branch-policies" \
     --jq '.branch_policies[].name' 2>/dev/null | grep -qx main; then
@@ -88,7 +88,7 @@ if $ADMIN_BYPASS; then
 fi
 existing=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name=="main-protection") | .id' 2>/dev/null || true)
 if [ -n "$existing" ]; then
-  call PATCH "rulesets/$existing" "$ruleset"
+  call PUT "rulesets/$existing" "$ruleset"
 else
   call POST rulesets "$ruleset"
 fi
