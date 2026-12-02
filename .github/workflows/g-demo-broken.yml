@@ -1,8 +1,0 @@
-# Intentionally invalid YAML for the G01 gate demonstration. Deleted in the next commit.
-name: "g: broken gate demo"
-on: workflow_dispatch
-jobs:
-  broken:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "missing closing quote
