@@ -1,0 +1,11 @@
+{
+  "_comment": "Shape of the `release` environment. `reviewers[].id` is filled in by governance/apply-shared.sh from the authenticated user. prevent_self_review=false is required on a one-human account: true would deadlock every deployment.",
+  "name": "release",
+  "wait_timer": 0,
+  "prevent_self_review": false,
+  "reviewers": [{"type": "User", "id": 0}],
+  "deployment_branch_policy": {
+    "protected_branches": false,
+    "custom_branch_policies": true
+  }
+}

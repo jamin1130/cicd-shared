@@ -1,0 +1,43 @@
+name: "g: auto-merge (G07)"
+
+# Enables auto-merge for Dependabot PRs. The PR still has to pass the required
+# `gate` check from s-gate.yml; auto-merge only turns the final merge into a
+# hands-off step. `workflow_dispatch` takes a PR number so the behaviour can be
+# demonstrated on a normal PR too.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  enable:
+    name: enable auto-merge
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: request squash auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          set -euo pipefail
+          gh pr merge "$PR" --auto --squash
+          gh pr view "$PR" --json number,autoMergeRequest,state \
+            --jq '"PR #\(.number) state=\(.state) auto-merge=\(.autoMergeRequest != null)"' \
+            | tee auto-merge.txt
+          cat auto-merge.txt >> "$GITHUB_STEP_SUMMARY"

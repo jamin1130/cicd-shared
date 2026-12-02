@@ -1,0 +1,40 @@
+name: "g: environment approval gate (G03)"
+
+# The `release` environment requires a reviewer. A run of this workflow pauses
+# before the deploy job starts; approving it through
+# POST /repos/{owner}/{repo}/actions/runs/{run_id}/pending_deployments releases it.
+# A personal account has only one human, so this demonstrates self-approval with
+# prevent_self_review=false; with prevent_self_review=true a second person is required.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release label to deploy
+        type: string
+        default: demo-1
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy to release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: release
+      url: https://github.com/jamin1130/cicd-shared/actions/runs/${{ github.run_id }}
+    steps:
+      - name: deploy
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          echo "deploying ${RELEASE} from ${GITHUB_SHA}"
+          {
+            echo "### Approved deployment"
+            echo "- release: ${RELEASE}"
+            echo "- commit: ${GITHUB_SHA}"
+            echo "- environment: release (reviewer approved through the API)"
+          } >> "$GITHUB_STEP_SUMMARY"

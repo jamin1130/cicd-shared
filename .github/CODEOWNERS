@@ -1,0 +1,5 @@
+# Every path is owned by the repository owner. With "Require review from Code
+# Owners" enabled in a ruleset, a PR needs an approval from a code owner.
+# A personal account has one human: the owner cannot approve their own PR, so this
+# demo leaves required code-owner review off and documents the limit in G02.
+* @jamin1130

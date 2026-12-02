@@ -1,0 +1,61 @@
+name: "s: cosign keyless signing (S12)"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/**
+      - requirements-dev.txt
+      - .github/workflows/s-cosign.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: sign-blob and verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: sign a blob with the workflow's OIDC identity
+        run: |
+          set -euo pipefail
+          tar -czf artifact.tar.gz tools requirements-dev.txt README.md
+          cosign sign-blob --yes \
+            --bundle artifact.tar.gz.bundle \
+            artifact.tar.gz
+
+      - name: verify the signature and certificate identity
+        run: |
+          set -euo pipefail
+          cosign verify-blob \
+            --bundle artifact.tar.gz.bundle \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            artifact.tar.gz | tee verify.txt
+          {
+            echo "### cosign keyless"
+            echo "Signed by ${GITHUB_WORKFLOW_REF} via the GitHub OIDC issuer."
+            echo '```'
+            cat verify.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cosign-${{ github.run_id }}
+          path: |
+            artifact.tar.gz
+            artifact.tar.gz.bundle
+            verify.txt
+          retention-days: 30

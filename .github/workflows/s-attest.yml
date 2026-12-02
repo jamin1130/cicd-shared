@@ -1,0 +1,61 @@
+name: "s: build provenance attestation (S11)"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/**
+      - requirements-dev.txt
+      - .github/workflows/s-attest.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    name: build, attest, verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: build the subject
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf dist/cicd-shared-tools.tar.gz tools requirements-dev.txt README.md
+          sha256sum dist/cicd-shared-tools.tar.gz | tee dist/SHA256SUMS
+
+      - name: create the provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/cicd-shared-tools.tar.gz
+
+      - name: verify it with gh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify dist/cicd-shared-tools.tar.gz --repo "$GITHUB_REPOSITORY" | tee verify.txt
+          {
+            echo "### Build provenance"
+            echo '```'
+            cat verify.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: attested-${{ github.run_id }}
+          path: |
+            dist/cicd-shared-tools.tar.gz
+            dist/SHA256SUMS
+            verify.txt
+          retention-days: 30

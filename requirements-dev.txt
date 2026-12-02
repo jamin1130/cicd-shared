@@ -1,0 +1,2 @@
+# Development dependencies for the shared library's own tools and gate workflow.
+PyYAML==6.0.4
