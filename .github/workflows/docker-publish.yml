@@ -1,0 +1,133 @@
+name: docker-publish
+
+# Reusable: build an image with buildx and push it to a registry (GHCR by default).
+# The caller chooses the runner through runs-on; the runner needs Docker.
+# Grant packages: write in the calling job when push is true.
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner labels as JSON. The runner needs Docker.
+        type: string
+        default: '["ubuntu-latest"]'
+      image:
+        description: Image name without tag, e.g. ghcr.io/owner/app. Empty means ghcr.io/<caller repo>. Upper case is lowered.
+        type: string
+        default: ""
+      context:
+        description: Build context directory.
+        type: string
+        default: "."
+      file:
+        description: Dockerfile path. Empty means <context>/Dockerfile.
+        type: string
+        default: ""
+      build-args:
+        description: Newline-separated KEY=value build args. GIT_SHA=<sha> is always added.
+        type: string
+        default: ""
+      push:
+        description: Push the image. false only builds it (use for pull requests).
+        type: boolean
+        default: true
+      registry:
+        description: Registry host to log in to.
+        type: string
+        default: ghcr.io
+      gha-cache:
+        description: Use the GitHub Actions cache as the buildx layer cache.
+        type: boolean
+        default: true
+    secrets:
+      registry-username:
+        description: Registry user. Defaults to github.actor.
+        required: false
+      registry-password:
+        description: Registry password or token. Defaults to the caller's GITHUB_TOKEN.
+        required: false
+    outputs:
+      image:
+        description: Image name that was built.
+        value: ${{ jobs.build.outputs.image }}
+      digest:
+        description: Image manifest digest (sha256:...).
+        value: ${{ jobs.build.outputs.digest }}
+      tags:
+        description: Newline-separated list of full image tags.
+        value: ${{ jobs.build.outputs.tags }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: name
+        env:
+          IMAGE: ${{ inputs.image || format('{0}/{1}', inputs.registry, github.repository) }}
+        run: echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=sha,format=long
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - if: inputs.push
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ secrets.registry-username || github.actor }}
+          password: ${{ secrets.registry-password || github.token }}
+
+      - id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.file }}
+          push: ${{ inputs.push }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            ${{ inputs.build-args }}
+          cache-from: ${{ inputs.gha-cache && format('type=gha,scope={0}', steps.name.outputs.image) || '' }}
+          cache-to: ${{ inputs.gha-cache && format('type=gha,mode=max,scope={0}', steps.name.outputs.image) || '' }}
+
+      - name: Summary
+        if: always()
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          PUSHED: ${{ inputs.push }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ join(fromJSON(steps.meta.outputs.json).tags, ', ') }}
+        run: |
+          {
+            echo "### docker-publish"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Image | \`$IMAGE\` |"
+            echo "| Pushed | \`$PUSHED\` |"
+            echo "| Digest | \`${DIGEST:-not pushed}\` |"
+            echo "| Tags | $TAGS |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,75 @@
+name: release
+
+# Release process for the library itself.
+# - A semantic tag vX.Y.Z creates (or updates) a GitHub release with a source archive asset.
+# - The same run force-moves the major tag (v1) to the released commit, so callers can use @v1.
+# - workflow_dispatch re-creates a release for an existing tag but never moves the major tag.
+#
+# Tag protection note: once branch/tag rules forbid force pushes, the major-tag move fails.
+# That is the intended trade-off: a protected moving tag has to be moved by a human or a
+# separate credential.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing semantic tag to release, for example v1.0.0.
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate the tag
+        run: |
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          git rev-parse --verify "refs/tags/$TAG"
+
+      - name: Build the source archive
+        run: git archive --format=zip --prefix="cicd-shared-$TAG/" -o "cicd-shared-$TAG.zip" "$TAG"
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG"
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" "cicd-shared-$TAG.zip" --clobber
+
+      - name: Move the major tag
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          major="v$(echo "${TAG#v}" | cut -d. -f1)"
+          git tag --force "$major" "$TAG^{commit}"
+          git push origin "refs/tags/$major" --force
+          echo "moved $major to $TAG"
+
+      - name: Summary
+        run: |
+          {
+            echo "### release $TAG"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Tag | \`$TAG\` |"
+            echo "| Asset | \`cicd-shared-$TAG.zip\` |"
+            echo "| Major tag moved | \`${{ github.event_name == 'push' }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,182 @@
+name: deploy-local
+
+# Reusable: download a build artifact, verify it, run the caller's deploy command on the
+# chosen runner, smoke-check the result, and run the caller's rollback command if anything failed.
+# The caller must grant actions: read (artifact download) and contents: read.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment name for the deploy job (protection rules and env secrets apply).
+        type: string
+        required: true
+      runs-on:
+        description: Runner labels as JSON. Usually the self-hosted runner on the target machine.
+        type: string
+        default: '["ubuntu-latest"]'
+      artifact-name:
+        description: Artifact to deploy.
+        type: string
+        default: dist
+      artifact-run-id:
+        description: Run that uploaded the artifact. Empty means the current run.
+        type: string
+        default: ""
+      deploy-command:
+        description: >-
+          Shell command run from the caller's checkout. It sees DEPLOY_ENV, DEPLOY_SHA,
+          ARTIFACT_DIR and DEPLOY_TOKEN.
+        type: string
+        required: true
+      smoke-url:
+        description: URL polled after the deploy until it returns 200. Empty skips it.
+        type: string
+        default: ""
+      smoke-expect-body:
+        description: Text the smoke URL's body must contain.
+        type: string
+        default: ""
+      smoke-timeout-seconds:
+        description: How long the smoke check may take.
+        type: number
+        default: 30
+      smoke-command:
+        description: Extra smoke command, same environment as deploy-command. Empty skips it.
+        type: string
+        default: ""
+      rollback-command:
+        description: Run when the deploy or a smoke check fails. The job still fails afterwards.
+        type: string
+        default: ""
+      sha:
+        description: Commit being deployed. Empty means github.sha of the caller.
+        type: string
+        default: ""
+    secrets:
+      deploy-token:
+        description: Passed to the commands as DEPLOY_TOKEN.
+        required: false
+    outputs:
+      deployed-sha:
+        description: Commit that was deployed.
+        value: ${{ jobs.deploy.outputs.deployed-sha }}
+      rolled-back:
+        description: "'true' when the rollback command ran."
+        value: ${{ jobs.deploy.outputs.rolled-back }}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.smoke-url }}
+    concurrency:
+      group: deploy-local-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    outputs:
+      deployed-sha: ${{ steps.vars.outputs.sha }}
+      rolled-back: ${{ steps.rollback.outcome == 'success' }}
+    env:
+      DEPLOY_ENV: ${{ inputs.environment }}
+      DEPLOY_TOKEN: ${{ secrets.deploy-token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: vars
+        env:
+          SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "DEPLOY_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "ARTIFACT_DIR=$RUNNER_TEMP/deploy-artifact" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ env.ARTIFACT_DIR }}
+          run-id: ${{ inputs.artifact-run-id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify checksums
+        working-directory: ${{ env.ARTIFACT_DIR }}
+        run: |
+          if [ -f SHA256SUMS ]; then sha256sum -c SHA256SUMS; else echo "no SHA256SUMS in artifact, skipped"; fi
+
+      - id: deploy
+        env:
+          COMMAND: ${{ inputs.deploy-command }}
+        run: eval "$COMMAND"
+
+      - id: smoke-url
+        if: inputs.smoke-url != ''
+        env:
+          URL: ${{ inputs.smoke-url }}
+          TIMEOUT: ${{ inputs.smoke-timeout-seconds }}
+          EXPECT: ${{ inputs.smoke-expect-body }}
+        run: |
+          deadline=$(( SECONDS + TIMEOUT ))
+          body="$RUNNER_TEMP/smoke.body"
+          attempts=0
+          while :; do
+            attempts=$(( attempts + 1 ))
+            status=$(curl -sS -o "$body" -w '%{http_code}' --max-time 5 "$URL" 2>/dev/null) || true
+            status=${status:-000}
+            if [ "$status" = "200" ] && { [ -z "$EXPECT" ] || grep -qF -- "$EXPECT" "$body"; }; then
+              echo "ready: $URL -> $status after $attempts attempt(s)"
+              echo "attempts=$attempts" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error title=deploy-local::$URL not ready after ${TIMEOUT}s (last status $status, $attempts attempts)"
+              head -c 500 "$body" 2>/dev/null || true
+              echo "attempts=$attempts" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - id: smoke-command
+        if: inputs.smoke-command != ''
+        env:
+          COMMAND: ${{ inputs.smoke-command }}
+        run: eval "$COMMAND"
+
+      - id: rollback
+        if: failure() && inputs.rollback-command != ''
+        env:
+          COMMAND: ${{ inputs.rollback-command }}
+        run: |
+          echo "::warning title=deploy-local::deploy or smoke failed in $DEPLOY_ENV, rolling back"
+          eval "$COMMAND"
+
+      - name: Summary
+        if: always()
+        env:
+          SHA: ${{ steps.vars.outputs.sha }}
+          ARTIFACT: ${{ inputs.artifact-name }}
+          RUN_ID: ${{ inputs.artifact-run-id || github.run_id }}
+          DEPLOY_RESULT: ${{ steps.deploy.outcome }}
+          SMOKE_URL_RESULT: ${{ steps.smoke-url.outcome }}
+          SMOKE_URL_ATTEMPTS: ${{ steps.smoke-url.outputs.attempts }}
+          SMOKE_COMMAND_RESULT: ${{ steps.smoke-command.outcome }}
+          ROLLBACK_RESULT: ${{ steps.rollback.outcome }}
+        run: |
+          {
+            echo "### deploy-local $DEPLOY_ENV"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Artifact | \`$ARTIFACT\` from run $RUN_ID |"
+            echo "| Deploy | \`$DEPLOY_RESULT\` |"
+            echo "| Smoke URL | \`${SMOKE_URL_RESULT:-skipped}\` ($SMOKE_URL_ATTEMPTS attempts) |"
+            echo "| Smoke command | \`${SMOKE_COMMAND_RESULT:-skipped}\` |"
+            echo "| Rollback | \`${ROLLBACK_RESULT:-skipped}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,169 @@
+name: python-ci
+
+# Reusable: lint, test matrix, build sdist + wheel + SHA256SUMS, upload them as one artifact.
+# The caller chooses the runner through the runs-on input (JSON array) and must grant
+# contents: read. Steps are inlined instead of using this repository's composite actions:
+# inside a called workflow the workspace is the caller's checkout, so a relative
+# ./.github/actions path would look in the caller repo, not here.
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner labels as JSON, e.g. '["ubuntu-latest"]' or '["self-hosted","linux"]'.
+        type: string
+        default: '["ubuntu-latest"]'
+      python-versions:
+        description: JSON array of Python versions for the test matrix. The first one runs lint and build.
+        type: string
+        default: '["3.12"]'
+      working-directory:
+        description: Project directory inside the caller's repository.
+        type: string
+        default: "."
+      install-command:
+        description: Installs the project and its dev tools.
+        type: string
+        default: pip install -r requirements-dev.txt -e .
+      cache-dependency-path:
+        description: Files that key the pip cache, relative to the repository root. Empty disables it.
+        type: string
+        default: ""
+      lint-command:
+        description: Lint command. Empty skips the lint job.
+        type: string
+        default: ruff check . && ruff format --check .
+      test-command:
+        description: Test command run in every matrix leg.
+        type: string
+        default: pytest -q
+      build:
+        description: Build sdist and wheel and upload them.
+        type: boolean
+        default: true
+      artifact-name:
+        description: Name of the uploaded artifact. Must be unique within the calling run.
+        type: string
+        default: dist
+      retention-days:
+        description: How long the artifact is kept.
+        type: number
+        default: 7
+    outputs:
+      artifact-name:
+        description: Name of the uploaded artifact ('' when build is false).
+        value: ${{ jobs.build.outputs.artifact-name }}
+      artifact-id:
+        description: ID of the uploaded artifact, usable with download-artifact's artifact-ids.
+        value: ${{ jobs.build.outputs.artifact-id }}
+      version:
+        description: Package version read from the built wheel's file name.
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    if: inputs.lint-command != ''
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ fromJSON(inputs.python-versions)[0] }}
+          cache: ${{ inputs.cache-dependency-path != '' && 'pip' || '' }}
+          cache-dependency-path: ${{ inputs.cache-dependency-path }}
+      - name: Install
+        if: inputs.install-command != ''
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: eval "$INSTALL_COMMAND"
+      - name: Lint
+        env:
+          LINT_COMMAND: ${{ inputs.lint-command }}
+        run: eval "$LINT_COMMAND"
+
+  test:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(inputs.python-versions) }}
+    name: test (py${{ matrix.python }})
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: ${{ inputs.cache-dependency-path != '' && 'pip' || '' }}
+          cache-dependency-path: ${{ inputs.cache-dependency-path }}
+      - name: Install
+        if: inputs.install-command != ''
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: eval "$INSTALL_COMMAND"
+      - name: Test
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: eval "$TEST_COMMAND"
+
+  build:
+    needs: [lint, test]
+    # lint may be skipped on purpose; build only needs it not to have failed.
+    if: always() && inputs.build && needs.test.result == 'success' && needs.lint.result != 'failure' && needs.lint.result != 'cancelled'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    outputs:
+      artifact-name: ${{ inputs.artifact-name }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.build.outputs.version }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ fromJSON(inputs.python-versions)[0] }}
+      - name: Install build
+        run: python -m pip install build
+      - id: build
+        run: |
+          rm -rf dist
+          python -m build --outdir dist .
+          (cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
+          wheel=$(basename dist/*.whl)
+          version=$(echo "$wheel" | cut -d- -f2)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          ls -l dist
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.working-directory }}/dist/
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: error
+      - name: Summary
+        if: always()
+        env:
+          ARTIFACT: ${{ inputs.artifact-name }}
+          VERSION: ${{ steps.build.outputs.version }}
+          CALLER: ${{ github.workflow_ref }}
+        run: |
+          {
+            echo "### python-ci build"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Artifact | \`$ARTIFACT\` |"
+            echo "| Version | \`${VERSION:-unknown}\` |"
+            echo "| Caller workflow | \`$CALLER\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
