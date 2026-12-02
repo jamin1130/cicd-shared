@@ -1,0 +1,167 @@
+name: ci
+
+# Tests the library itself on GitHub-hosted runners:
+# - lint every workflow with actionlint
+# - call python-ci.yml through uses: ./.github/workflows/python-ci.yml on the example project
+# - call deploy-local.yml for the artifact python-ci produced in this same run
+# - call docker-publish.yml with push: false
+# - exercise every action under actions/
+on:
+  push:
+    branches: [main]
+    paths:
+      - actions/**
+      - example/**
+      - .github/workflows/python-ci.yml
+      - .github/workflows/docker-publish.yml
+      - .github/workflows/deploy-local.yml
+      - .github/workflows/ci.yml
+      - README.md
+  pull_request:
+    paths:
+      - actions/**
+      - example/**
+      - .github/workflows/python-ci.yml
+      - .github/workflows/docker-publish.yml
+      - .github/workflows/deploy-local.yml
+      - .github/workflows/ci.yml
+      - README.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: library-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+          ./actionlint -color
+
+  python:
+    uses: ./.github/workflows/python-ci.yml
+    permissions:
+      contents: read
+    with:
+      runs-on: '["ubuntu-latest"]'
+      python-versions: '["3.10", "3.12"]'
+      working-directory: example
+      install-command: python -m pip install -r requirements-dev.txt -e .
+      cache-dependency-path: example/requirements-dev.txt
+      lint-command: ruff check . && ruff format --check .
+      test-command: pytest -q
+      artifact-name: example-dist
+      retention-days: 1
+
+  deploy:
+    needs: python
+    uses: ./.github/workflows/deploy-local.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      environment: ci
+      runs-on: '["ubuntu-latest"]'
+      artifact-name: example-dist
+      artifact-run-id: ${{ github.run_id }}
+      sha: ${{ github.sha }}
+      deploy-command: |
+        mkdir -p "$RUNNER_TEMP/deployed"
+        cp "$ARTIFACT_DIR"/*.whl "$RUNNER_TEMP/deployed/"
+        echo "deployed: $(ls "$RUNNER_TEMP/deployed")"
+      smoke-command: |
+        wheel=$(basename "$ARTIFACT_DIR"/*.whl)
+        test -f "$RUNNER_TEMP/deployed/$wheel"
+        echo "smoke ok: $wheel"
+
+  docker:
+    uses: ./.github/workflows/docker-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      runs-on: '["ubuntu-latest"]'
+      context: example
+      image: ghcr.io/jamin1130/cicd-shared/example
+      push: false
+
+  actions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: py
+        uses: ./actions/setup-python-env
+        with:
+          python-version: "3.12"
+          install-command: ""
+
+      - id: summary
+        uses: ./actions/job-summary
+        with:
+          title: library actions
+          rows: |
+            setup-python-env | ${{ steps.py.outputs.python-version }}
+            cache-hit | ${{ steps.py.outputs.cache-hit }}
+            run | ${{ github.run_id }}
+
+      - id: js
+        uses: ./actions/hello-js
+        with:
+          who-to-greet: library
+
+      - id: docker
+        uses: ./actions/hello-docker
+        with:
+          who-to-greet: library
+
+      - name: Start a local HTTP server
+        run: |
+          mkdir -p "$RUNNER_TEMP/www"
+          echo "library is ready" > "$RUNNER_TEMP/www/index.html"
+          nohup python3 -m http.server 18080 --bind 127.0.0.1 --directory "$RUNNER_TEMP/www" \
+            > "$RUNNER_TEMP/http.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/http.pid"
+
+      - id: wait
+        uses: ./actions/wait-for-http
+        with:
+          url: http://127.0.0.1:18080/
+          expect-body: library is ready
+          timeout-seconds: "20"
+          interval-seconds: "1"
+
+      - name: Stop the local HTTP server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/http.pid" ]; then kill "$(cat "$RUNNER_TEMP/http.pid")" || true; fi
+
+      - name: Check the action outputs
+        env:
+          GREETING: ${{ steps.js.outputs.greeting }}
+          NODE: ${{ steps.js.outputs.node-version }}
+          DOCKER_OS: ${{ steps.docker.outputs.os }}
+          DOCKER_GREETING: ${{ steps.docker.outputs.greeting }}
+          SUMMARY: ${{ steps.summary.outputs.markdown }}
+          STATUS: ${{ steps.wait.outputs.status }}
+          ATTEMPTS: ${{ steps.wait.outputs.attempts }}
+        run: |
+          test "$GREETING" = "Hello, library!"
+          test -n "$NODE"
+          test -n "$DOCKER_OS"
+          test "$DOCKER_GREETING" = "Hello, library!"
+          test -n "$SUMMARY"
+          test "$STATUS" = "200"
+          test -n "$ATTEMPTS"
+          echo "js=$GREETING node=$NODE"
+          echo "docker=$DOCKER_GREETING os=$DOCKER_OS"
+          echo "wait-for-http status=$STATUS attempts=$ATTEMPTS"
