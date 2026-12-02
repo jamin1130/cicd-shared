@@ -33,7 +33,9 @@ done
 say() { printf '%s\n' "$*"; }
 
 call() { # METHOD PATH [BODY] -> prints; executes with --apply
-  local method=$1 path=$2 body=${3:-} url="repos/$REPO${path:+/$path}" out rc
+  local method=$1 path=$2 body=${3:-}
+  local url="repos/$REPO${path:+/$path}"
+  local out rc
   if ! $APPLY; then
     printf 'DRY-RUN  gh api -X %s %s' "$method" "$url"
     [ -n "$body" ] && printf ' --input - <<< %q' "$body"
