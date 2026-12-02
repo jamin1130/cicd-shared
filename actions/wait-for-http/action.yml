@@ -1,0 +1,61 @@
+name: wait-for-http
+description: Poll a URL until it returns the expected status (and body text), or fail after a timeout.
+
+inputs:
+  url:
+    description: URL to poll.
+    required: true
+  timeout-seconds:
+    description: Give up after this many seconds.
+    default: "30"
+  interval-seconds:
+    description: Pause between attempts.
+    default: "2"
+  expect-status:
+    description: HTTP status that counts as ready.
+    default: "200"
+  expect-body:
+    description: Text the response body must contain. Empty skips the body check.
+    default: ""
+
+outputs:
+  status:
+    description: HTTP status of the last attempt ("000" when the connection failed).
+    value: ${{ steps.poll.outputs.status }}
+  attempts:
+    description: Number of attempts made.
+    value: ${{ steps.poll.outputs.attempts }}
+
+runs:
+  using: composite
+  steps:
+    - id: poll
+      shell: bash
+      env:
+        URL: ${{ inputs.url }}
+        TIMEOUT: ${{ inputs.timeout-seconds }}
+        INTERVAL: ${{ inputs.interval-seconds }}
+        EXPECT_STATUS: ${{ inputs.expect-status }}
+        EXPECT_BODY: ${{ inputs.expect-body }}
+      run: |
+        body="$RUNNER_TEMP/wait-for-http.body"
+        deadline=$(( SECONDS + TIMEOUT ))
+        attempts=0
+        while :; do
+          attempts=$(( attempts + 1 ))
+          status=$(curl -sS -o "$body" -w '%{http_code}' --max-time 5 "$URL" 2>/dev/null) || true
+          status=${status:-000}
+          if [ "$status" = "$EXPECT_STATUS" ] && { [ -z "$EXPECT_BODY" ] || grep -qF -- "$EXPECT_BODY" "$body"; }; then
+            echo "ready: $URL -> $status after $attempts attempt(s)"
+            break
+          fi
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "::error title=wait-for-http::$URL not ready after ${TIMEOUT}s (last status $status, $attempts attempts)"
+            head -c 500 "$body" 2>/dev/null || true
+            echo "status=$status" >> "$GITHUB_OUTPUT"; echo "attempts=$attempts" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          sleep "$INTERVAL"
+        done
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+        echo "attempts=$attempts" >> "$GITHUB_OUTPUT"

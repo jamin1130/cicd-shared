@@ -1,0 +1,41 @@
+name: setup-python-env
+description: Install Python, optionally enable the pip cache, then run an install command.
+
+inputs:
+  python-version:
+    description: Python version passed to actions/setup-python.
+    default: "3.12"
+  cache-dependency-path:
+    description: Files whose hash keys the pip cache. Empty disables the cache.
+    default: ""
+  install-command:
+    description: Shell command that installs the project. Empty skips the install.
+    default: ""
+  working-directory:
+    description: Directory the install command runs in.
+    default: "."
+
+outputs:
+  python-version:
+    description: The exact Python version installed.
+    value: ${{ steps.py.outputs.python-version }}
+  cache-hit:
+    description: "'true' when the pip cache was restored."
+    value: ${{ steps.py.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - id: py
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: ${{ inputs.cache-dependency-path != '' && 'pip' || '' }}
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+    - if: inputs.install-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INSTALL_COMMAND: ${{ inputs.install-command }}
+      run: eval "$INSTALL_COMMAND"

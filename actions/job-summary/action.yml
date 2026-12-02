@@ -1,0 +1,40 @@
+name: job-summary
+description: Write a Markdown table to the job summary from "cell | cell" lines.
+
+inputs:
+  title:
+    description: Heading written above the table. Empty writes no heading.
+    default: ""
+  columns:
+    description: Header row, cells separated by "|".
+    default: "Item | Value"
+  rows:
+    description: One table row per line, cells separated by "|". Blank lines are ignored.
+    required: true
+
+outputs:
+  markdown:
+    description: The Markdown that was appended to the summary.
+    value: ${{ steps.write.outputs.markdown }}
+
+runs:
+  using: composite
+  steps:
+    - id: write
+      shell: bash
+      env:
+        TITLE: ${{ inputs.title }}
+        COLUMNS: ${{ inputs.columns }}
+        ROWS: ${{ inputs.rows }}
+      run: |
+        {
+          if [ -n "$TITLE" ]; then printf '### %s\n\n' "$TITLE"; fi
+          printf '%s\n%s\n' "$COLUMNS" "$ROWS" | awk -F'|' '
+            /^[[:space:]]*$/ { next }
+            { o = "|"; for (i = 1; i <= NF; i++) { c = $i; gsub(/^[ \t]+|[ \t]+$/, "", c); o = o " " c " |" }; print o }
+            NR == 1 { o = "|"; for (i = 1; i <= NF; i++) o = o " --- |"; print o }'
+          echo
+        } > "$RUNNER_TEMP/job-summary.md"
+        cat "$RUNNER_TEMP/job-summary.md" >> "$GITHUB_STEP_SUMMARY"
+        delim="EOF_$RANDOM$RANDOM"
+        { echo "markdown<<$delim"; cat "$RUNNER_TEMP/job-summary.md"; echo "$delim"; } >> "$GITHUB_OUTPUT"

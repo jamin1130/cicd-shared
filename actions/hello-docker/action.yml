@@ -1,0 +1,19 @@
+name: hello-docker
+description: Minimal Docker container action. Builds the Dockerfile on the runner and greets someone from inside the container.
+
+inputs:
+  who-to-greet:
+    description: Name to greet.
+    default: World
+
+outputs:
+  greeting:
+    description: The greeting that was printed.
+  os:
+    description: PRETTY_NAME from the container's /etc/os-release, proving where the step ran.
+
+runs:
+  using: docker
+  image: Dockerfile
+  args:
+    - ${{ inputs.who-to-greet }}

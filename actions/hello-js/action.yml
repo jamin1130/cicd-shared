@@ -1,0 +1,18 @@
+name: hello-js
+description: Minimal JavaScript action with no npm dependencies. Greets someone and shows main/post steps.
+
+inputs:
+  who-to-greet:
+    description: Name to greet.
+    default: World
+
+outputs:
+  greeting:
+    description: The greeting that was printed.
+  node-version:
+    description: Node.js version the runner used for this action.
+
+runs:
+  using: node24
+  main: index.js
+  post: post.js
